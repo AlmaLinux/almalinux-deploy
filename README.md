@@ -113,11 +113,14 @@ The script supports the following options:
 - `-f, --full` - Perform dnf upgrade to 8.5 if necessary (handles CentOS 8 mirrorlist issues)
 - `-d, --downgrade` - Allow downgrade from CentOS Stream to AlmaLinux stable
 - `-v, --version` - Print script version and exit
-- `-l=URL, --local-repo=URL` - Use AlmaLinux local repositories at specified URL/path (for systems without internet access)
+- `-l=URL, --local-repo=URL` - Use AlmaLinux local repositories at specified URL/path (for systems without internet access,
+                      or when only one specific mirror is reachable). `-l URL` is accepted too.
+                      Use this option rather than editing `REPO_URL` in the script: it also switches the installed
+                      AlmaLinux repositories from the mirror list to that URL.
 - `--preserve-rhsm` - Preserve Red Hat Subscription Manager configuration (Foreman/Katello managed hosts).
                       Administrators need to ensure the correct repositories are set.
                       Can be combined only with `-e/--exclude`; other options are rejected.
-- `-e=pkg1*,pkg2*, --exclude=pkg1*,pkg2*` - Comma-separated list of packages to exclude during dnf distro-sync
+- `-e=pkg1*,pkg2*, --exclude=pkg1*,pkg2*` - Comma-separated list of packages to exclude during dnf distro-sync. `-e pkg1*,pkg2*` is accepted too.
 
 ### Environment Variables
 

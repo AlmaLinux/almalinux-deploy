@@ -267,3 +267,138 @@ mock_package_readable() {
     [[ ${output} =~ 'Nothing was changed on the system' ]]
 }
 
+# $1 - installed original branding packages, separated with space
+# $2 - AlmaLinux packages dnf fails to install, separated with space
+mock_replace_brand_packages() {
+    MOCKED_INSTALLED_PKGS="${1}"
+    MOCKED_DNF_FAILED_PKGS="${2:-}"
+    BRANDING_PENDING_FILE="$(mktemp -d -p "${BATS_TMPDIR}" brand_XXXX)/branding_pkgs_pending"
+    # the stage markers must not touch the system if the tests are run as root
+    function get_status_of_stage() { return 1; }
+    function save_status_of_stage() { :; }
+    function rpm() {
+        if [[ "${1}" == '-q' ]]; then
+            [[ " ${MOCKED_INSTALLED_PKGS} " == *" ${2} "* ]]
+            return
+        fi
+        return 0
+    }
+    # dnf install -y <package>
+    function dnf() {
+        echo 'mocked dnf output'
+        [[ " ${MOCKED_DNF_FAILED_PKGS} " != *" ${3} "* ]]
+    }
+    export MOCKED_INSTALLED_PKGS MOCKED_DNF_FAILED_PKGS BRANDING_PENDING_FILE
+    export -f get_status_of_stage save_status_of_stage rpm dnf
+}
+
+@test 'replace_brand_packages installs AlmaLinux branding packages' {
+    mock_replace_brand_packages 'rocky-logos'
+    run replace_brand_packages
+    rm -rf "${BRANDING_PENDING_FILE%/*}"
+    [[ ${status} -eq 0 ]]
+    [[ ${output} =~ 'Remove rocky-logos packages' ]]
+    [[ ${output} =~ 'Install almalinux-logos package'[[:space:]]+'OK' ]]
+}
+
+@test 'replace_brand_packages fails if almalinux-logos is not installed' {
+    mock_replace_brand_packages 'rocky-logos rocky-backgrounds' 'almalinux-logos'
+    run replace_brand_packages
+    local -r pending="$(cat "${BRANDING_PENDING_FILE}")"
+    rm -rf "${BRANDING_PENDING_FILE%/*}"
+    [[ ${status} -eq 1 ]]
+    [[ ${output} =~ 'Install almalinux-logos package'[[:space:]]+'ERROR' ]]
+    [[ ${output} =~ 'Install almalinux-backgrounds package'[[:space:]]+'OK' ]]
+    # only the failed package is left for the next run
+    [[ "${pending}" == 'almalinux-logos' ]]
+}
+
+@test 'replace_brand_packages goes on if an optional package is not installed' {
+    mock_replace_brand_packages 'rocky-logos rocky-backgrounds' 'almalinux-backgrounds'
+    run replace_brand_packages
+    local pending_exists=0
+    [[ -e "${BRANDING_PENDING_FILE}" ]] && pending_exists=1
+    rm -rf "${BRANDING_PENDING_FILE%/*}"
+    [[ ${status} -eq 0 ]]
+    [[ ${output} =~ 'Install almalinux-logos package'[[:space:]]+'OK' ]]
+    [[ ${output} =~ 'Install almalinux-backgrounds package'[[:space:]]+'ERROR' ]]
+    [[ ${output} =~ 'goes on without almalinux-backgrounds' ]]
+    [[ ${pending_exists} -eq 0 ]]
+}
+
+@test 'replace_brand_packages installs packages left by a failed run' {
+    # the original packages are removed already
+    mock_replace_brand_packages ''
+    echo 'almalinux-logos' > "${BRANDING_PENDING_FILE}"
+    run replace_brand_packages
+    local pending_exists=0
+    [[ -e "${BRANDING_PENDING_FILE}" ]] && pending_exists=1
+    rm -rf "${BRANDING_PENDING_FILE%/*}"
+    [[ ${status} -eq 0 ]]
+    [[ ! ${output} =~ 'Remove' ]]
+    [[ ${output} =~ 'Install almalinux-logos package'[[:space:]]+'OK' ]]
+    [[ ${pending_exists} -eq 0 ]]
+}
+
+@test 'replace_brand_packages does not duplicate packages of a failed run' {
+    # the previous run has failed before the original package was removed
+    mock_replace_brand_packages 'rocky-logos'
+    echo 'almalinux-logos' > "${BRANDING_PENDING_FILE}"
+    run replace_brand_packages
+    rm -rf "${BRANDING_PENDING_FILE%/*}"
+    [[ ${status} -eq 0 ]]
+    [[ $(grep -c 'Install almalinux-logos package' <<< "${output}") -eq 1 ]]
+}
+
+@test 'local repository option accepts -l=URL' {
+    run bash almalinux-deploy.sh -l=http://mirror.example.com/almalinux/ -v
+    [[ ${status} -eq 0 ]]
+    [[ ${output} == "${VERSION}" ]]
+}
+
+@test 'local repository option accepts -l URL' {
+    run bash almalinux-deploy.sh -l http://mirror.example.com/almalinux/ -v
+    [[ ${status} -eq 0 ]]
+    [[ ${output} == "${VERSION}" ]]
+}
+
+@test 'local repository option accepts --local-repo URL' {
+    run bash almalinux-deploy.sh --local-repo /mnt/almalinux -v
+    [[ ${status} -eq 0 ]]
+    [[ ${output} == "${VERSION}" ]]
+}
+
+@test 'local repository option fails without URL' {
+    run bash almalinux-deploy.sh -l
+    [[ ${status} -eq 2 ]]
+    [[ ${output} =~ 'requires URL/path' ]]
+    run bash almalinux-deploy.sh --local-repo --full
+    [[ ${status} -eq 2 ]]
+    run bash almalinux-deploy.sh -l=
+    [[ ${status} -eq 2 ]]
+    # nothing is left after the trailing slash is removed
+    run bash almalinux-deploy.sh -l=/ -v
+    [[ ${status} -eq 2 ]]
+    run bash almalinux-deploy.sh -l / -v
+    [[ ${status} -eq 2 ]]
+}
+
+@test 'exclude option accepts -e=LIST, -e LIST and --exclude LIST' {
+    run bash almalinux-deploy.sh -e=kernel*,foo -v
+    [[ ${status} -eq 0 ]]
+    [[ ${output} == "${VERSION}" ]]
+    run bash almalinux-deploy.sh -e 'kernel*,foo' -v
+    [[ ${status} -eq 0 ]]
+    [[ ${output} == "${VERSION}" ]]
+    run bash almalinux-deploy.sh --exclude 'kernel*,foo' -v
+    [[ ${status} -eq 0 ]]
+    [[ ${output} == "${VERSION}" ]]
+}
+
+@test 'exclude option fails without a list of packages' {
+    run bash almalinux-deploy.sh -e
+    [[ ${status} -eq 2 ]]
+    [[ ${output} =~ 'requires a list of packages' ]]
+    run bash almalinux-deploy.sh --exclude -v
+    [[ ${status} -eq 2 ]]
+}
