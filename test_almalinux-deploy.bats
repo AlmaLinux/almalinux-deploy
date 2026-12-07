@@ -229,3 +229,41 @@ mock_compatible_os_version() {
     run assert_compatible_os_version '8' 'mock-release.rpm'
     [[ ${status} -eq 0 ]]
 }
+
+# $1 - output of "rpm -qpl" for the package
+mock_package_readable() {
+    MOCKED_RPM_QPL="${1}"
+    function rpm() {
+        case "${1}" in
+            -qpl) echo "${MOCKED_RPM_QPL}" ;;
+            -q) echo 'rpm-4.19.1.1-30.el10.x86_64' ;;
+        esac
+    }
+    export MOCKED_RPM_QPL
+    export -f rpm
+}
+
+@test 'assert_package_readable passes if rpm lists the package files' {
+    mock_package_readable '/etc/almalinux-release'
+    run assert_package_readable '/root/mock-release.rpm'
+    [[ ${status} -eq 0 ]]
+    [[ ${output} =~ 'Check rpm reads almalinux-release package'[[:space:]]+'OK' ]]
+}
+
+@test 'assert_package_readable fails if rpm finds no files in the package' {
+    mock_package_readable '(contains no files)'
+    run assert_package_readable '/root/mock-release.rpm'
+    [[ ${status} -eq 1 ]]
+    [[ ${output} =~ 'Check rpm reads almalinux-release package'[[:space:]]+'ERROR' ]]
+    [[ ${output} =~ "rpm-4.19.1.1-30.el10.x86_64 can't read mock-release.rpm" ]]
+    [[ ${output} =~ 'migration-guide.html#downgrading-the-rpm-package' ]]
+}
+
+@test 'assert_package_readable fails if rpm fails on the package' {
+    function rpm() { return 1; }
+    export -f rpm
+    run assert_package_readable '/root/mock-release.rpm'
+    [[ ${status} -eq 1 ]]
+    [[ ${output} =~ 'Nothing was changed on the system' ]]
+}
+
