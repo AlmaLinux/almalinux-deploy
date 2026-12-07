@@ -18,6 +18,7 @@ ALT_DIR="/etc/alternatives"
 
 # AlmaLinux OS 8.5
 MINIMAL_SUPPORTED_VERSION='8.4'
+RPM_DOWNGRADE_GUIDE_URL='https://wiki.almalinux.org/documentation/migration-guide.html#downgrading-the-rpm-package'
 VERSION='0.1.13'
 DOWNGRADE='NO'
 REPO_URL=https://repo.almalinux.org/almalinux
@@ -697,6 +698,39 @@ assert_valid_package() {
     report_step_done 'Verify almalinux-release package'
 }
 
+# Checks rpm is able to read the files list of a package.
+#
+# $1 - RPM package path.
+is_package_readable() {
+    local -r pkg_path="${1}"
+    local output
+    output=$(rpm -qpl --nosignature "${pkg_path}" 2>/dev/null) || return 1
+    # an unreadable package is reported as "(contains no files)"
+    [[ "${output}" == /* ]]
+}
+
+# Terminates the program if rpm is not able to read the almalinux-release
+# package.
+#
+# rpm-4.19.1.1-30.el10 (CentOS Stream 10) fails with "error reading from file"
+# on a package which has the file signature length set and files without
+# a signature, like almalinux-release: neither rpm nor dnf can install it.
+# The check is done before anything is changed on the system.
+#
+# $1 - almalinux-release RPM package path.
+assert_package_readable() {
+    local -r pkg_path="${1}"
+    local -r step='Check rpm reads almalinux-release package'
+    if is_package_readable "${pkg_path}"; then
+        report_step_done "${step}"
+        return 0
+    fi
+    report_step_error "${step}" \
+        "$(rpm -q rpm) can't read $(basename "${pkg_path}"), AlmaLinux packages can't be installed"
+    echo "Nothing was changed on the system. Downgrade the rpm package as described at ${RPM_DOWNGRADE_GUIDE_URL} and run the script again." >&2
+    exit 1
+}
+
 #
 # Change repo file to point to last CentOS 8 release in vault
 #
@@ -1122,7 +1156,7 @@ check_custom_kernel() {
     local output
     output=$(rpm -qa | grep kernel-uek) || :
     if [ -n "${output}" ]; then
-        if [ -x /usr/bin/mokutil ] && /usr/bin/mokutil --sb-state 2>&1 | grep -q enabled; then
+        if [ -x /usr/bin/mokutil ] && grep -q enabled < <(/usr/bin/mokutil --sb-state 2>&1); then
             echo -ne "\n!! [31;1mThere are kernels left from previous operating system
 that won't boot in Secure Boot mode anymore[0m:\n"
         else
@@ -1619,12 +1653,14 @@ main() {
     tmp_dir=$(mktemp -d --tmpdir="${BASE_TMP_DIR}" .alma.XXXXXX)
     # shellcheck disable=SC2064
     trap "cleanup_tmp_dir ${tmp_dir}" EXIT
-    install_rpm_pubkey "${tmp_dir}" "${os_version}"
 
     release_path=$(download_release_files "${tmp_dir}" "${release_url}")
     report_step_done 'Download almalinux-release package'
-    if mount 2>/dev/null | grep -q fuse.lxcfs ||
-        env | grep -q 'container=lxc' ||
+    # nothing is changed on the system yet, the GPG key is not imported too
+    assert_package_readable "${release_path}"
+    install_rpm_pubkey "${tmp_dir}" "${os_version}"
+    if grep -q fuse.lxcfs < <(mount 2>/dev/null) ||
+        grep -q 'container=lxc' < <(env) ||
         awk '{print $1}' /proc/vz/veinfo 2>/dev/null ||
         grep docker '/proc/1/cgroup' >/dev/null ||
         test -e /.dockerenv; then
