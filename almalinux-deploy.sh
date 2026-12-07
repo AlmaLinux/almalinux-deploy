@@ -1122,7 +1122,7 @@ check_custom_kernel() {
     local output
     output=$(rpm -qa | grep kernel-uek) || :
     if [ -n "${output}" ]; then
-        if [ -x /usr/bin/mokutil ] && /usr/bin/mokutil --sb-state 2>&1 | grep -q enabled; then
+        if [ -x /usr/bin/mokutil ] && grep -q enabled < <(/usr/bin/mokutil --sb-state 2>&1); then
             echo -ne "\n!! [31;1mThere are kernels left from previous operating system
 that won't boot in Secure Boot mode anymore[0m:\n"
         else
@@ -1623,8 +1623,8 @@ main() {
 
     release_path=$(download_release_files "${tmp_dir}" "${release_url}")
     report_step_done 'Download almalinux-release package'
-    if mount 2>/dev/null | grep -q fuse.lxcfs ||
-        env | grep -q 'container=lxc' ||
+    if grep -q fuse.lxcfs < <(mount 2>/dev/null) ||
+        grep -q 'container=lxc' < <(env) ||
         awk '{print $1}' /proc/vz/veinfo 2>/dev/null ||
         grep docker '/proc/1/cgroup' >/dev/null ||
         test -e /.dockerenv; then
