@@ -697,6 +697,68 @@ assert_valid_package() {
     report_step_done 'Verify almalinux-release package'
 }
 
+# Checks rpm is able to read the files list of a package.
+#
+# $1 - RPM package path.
+is_package_readable() {
+    local -r pkg_path="${1}"
+    local output
+    output=$(rpm -qpl --nosignature "${pkg_path}" 2>/dev/null) || return 1
+    # an unreadable package is reported as "(contains no files)"
+    [[ "${output}" == /* ]]
+}
+
+# Downgrades rpm if it is not able to read AlmaLinux packages.
+#
+# rpm-4.19.1.1-30.el10 (CentOS Stream 10) fails with "error reading from file"
+# on a package which has the file signature length set and files without
+# a signature, like almalinux-release. Neither rpm nor dnf can install such
+# package then, the previous rpm build can.
+# The source OS repositories are still in place, and dnf distro-sync replaces
+# rpm with the AlmaLinux one later.
+#
+# $1 - almalinux-release RPM package path.
+downgrade_rpm_if_needed() {
+    if get_status_of_stage "downgrade_rpm_if_needed"; then
+        return 0
+    fi
+    local -r pkg_path="${1}"
+    local -r step='Downgrade rpm to read AlmaLinux packages'
+    local rpm_srpm
+    local rpm_pkgs=()
+    local pkg
+    local srpm
+    local output
+    local i
+
+    if is_package_readable "${pkg_path}"; then
+        save_status_of_stage "downgrade_rpm_if_needed"
+        return 0
+    fi
+    # all packages built from the rpm sources have to be downgraded together
+    rpm_srpm=$(rpm -q --qf '%{SOURCERPM}' rpm)
+    while read -r pkg srpm; do
+        if [[ "${srpm}" == "${rpm_srpm}" ]]; then
+            rpm_pkgs+=("${pkg}")
+        fi
+    done < <(rpm -qa --qf '%{NAME} %{SOURCERPM}\n')
+    # dnf downgrade goes one version down: try a few of them
+    for i in 1 2 3; do
+        if ! output=$(dnf -y downgrade "${rpm_pkgs[@]}" 2>&1); then
+            break
+        fi
+        if is_package_readable "${pkg_path}"; then
+            report_step_done "${step}"
+            save_status_of_stage "downgrade_rpm_if_needed"
+            return 0
+        fi
+        output="$(rpm -q rpm) can't read $(basename "${pkg_path}") (attempt ${i})"
+    done
+    report_step_error "${step}" "${output}"
+    echo "The installed rpm can't read AlmaLinux packages. Install an rpm version which can and run the script again." >&2
+    exit 1
+}
+
 #
 # Change repo file to point to last CentOS 8 release in vault
 #
@@ -1633,6 +1695,7 @@ main() {
     fi
 
     assert_valid_package "${release_path}"
+    downgrade_rpm_if_needed "${release_path}"
     assert_compatible_os_version "${os_version}" "${release_path}"
 
     case "${os_type}" in

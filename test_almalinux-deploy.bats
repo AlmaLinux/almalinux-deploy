@@ -229,3 +229,68 @@ mock_compatible_os_version() {
     run assert_compatible_os_version '8' 'mock-release.rpm'
     [[ ${status} -eq 0 ]]
 }
+
+# $1 - number of dnf downgrade calls after which rpm reads the package,
+#      0 if it reads the package from the start
+mock_downgrade_rpm() {
+    MOCKED_READABLE_AFTER="${1}"
+    MOCKED_DNF_CALLS="$(mktemp -p "${BATS_TMPDIR}" dnf_calls_XXXX)"
+    function get_status_of_stage() { return 1; }
+    function save_status_of_stage() { :; }
+    function rpm() {
+        case "${1}" in
+            -qpl)
+                if [[ $(wc -l < "${MOCKED_DNF_CALLS}") -ge ${MOCKED_READABLE_AFTER} ]]; then
+                    echo '/etc/almalinux-release'
+                else
+                    echo '(contains no files)'
+                fi
+                ;;
+            -qa)
+                printf '%s\n' 'bash bash-5.2.26-7.el10.src.rpm' \
+                    'rpm rpm-4.19.1.1-30.el10.src.rpm' \
+                    'rpm-libs rpm-4.19.1.1-30.el10.src.rpm'
+                ;;
+            -q)
+                if [[ "${2}" == '--qf' ]]; then
+                    echo -n 'rpm-4.19.1.1-30.el10.src.rpm'
+                else
+                    echo 'rpm-4.19.1.1-30.el10.x86_64'
+                fi
+                ;;
+        esac
+    }
+    function dnf() { echo "${*}" >> "${MOCKED_DNF_CALLS}"; }
+    export MOCKED_READABLE_AFTER MOCKED_DNF_CALLS
+    export -f get_status_of_stage save_status_of_stage rpm dnf
+}
+
+@test 'downgrade_rpm_if_needed keeps rpm which reads the package' {
+    mock_downgrade_rpm 0
+    run downgrade_rpm_if_needed 'mock-release.rpm'
+    local -r dnf_calls="$(cat "${MOCKED_DNF_CALLS}")"
+    rm -f "${MOCKED_DNF_CALLS}"
+    [[ ${status} -eq 0 ]]
+    [[ -z "${output}" ]]
+    [[ -z "${dnf_calls}" ]]
+}
+
+@test 'downgrade_rpm_if_needed downgrades all rpm packages' {
+    mock_downgrade_rpm 1
+    run downgrade_rpm_if_needed 'mock-release.rpm'
+    local -r dnf_calls="$(cat "${MOCKED_DNF_CALLS}")"
+    rm -f "${MOCKED_DNF_CALLS}"
+    [[ ${status} -eq 0 ]]
+    [[ ${output} =~ 'Downgrade rpm to read AlmaLinux packages'[[:space:]]+'OK' ]]
+    [[ "${dnf_calls}" == '-y downgrade rpm rpm-libs' ]]
+}
+
+@test 'downgrade_rpm_if_needed fails if no rpm version reads the package' {
+    mock_downgrade_rpm 100
+    run downgrade_rpm_if_needed 'mock-release.rpm'
+    local -r dnf_calls="$(wc -l < "${MOCKED_DNF_CALLS}")"
+    rm -f "${MOCKED_DNF_CALLS}"
+    [[ ${status} -eq 1 ]]
+    [[ ${output} =~ 'Downgrade rpm to read AlmaLinux packages'[[:space:]]+'ERROR' ]]
+    [[ ${dnf_calls} -eq 3 ]]
+}
