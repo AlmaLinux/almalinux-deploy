@@ -218,12 +218,12 @@ jobs:
           || true
 
           # HACK for CentOS Stream 10: rpm-4.19.1.1-30.el10 can't read AlmaLinux packages.
-          # Downgrade it as described in the Migration Guide:
+          # Downgrade it to 4.19.1.1-29.el10 as described in the Migration Guide:
           # https://wiki.almalinux.org/documentation/migration-guide.html#downgrading-the-rpm-package
           RUN if grep -q 'CentOS Stream release 10' /etc/redhat-release \
             && rpm -q rpm | grep -q '^rpm-4\.19\.1\.1-30\.el10'; \
           then \
-            dnf -y downgrade $(rpm -qa --qf '%{NAME} %{SOURCERPM}\n' | awk -v srpm="$(rpm -q --qf '%{SOURCERPM}' rpm)" '$2 == srpm {print $1}'); \
+            dnf -y downgrade $(rpm -qa --qf '%{NAME} %{SOURCERPM}\n' | awk -v srpm="$(rpm -q --qf '%{SOURCERPM}' rpm)" '$2 == srpm {print $1"-4.19.1.1-29.el10"}'); \
           else \
             true; \
           fi
