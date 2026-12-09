@@ -12,6 +12,10 @@ BASE_TMP_DIR='/root'
 OS_RELEASE_PATH='/etc/os-release'
 REDHAT_RELEASE_PATH='/etc/redhat-release'
 STAGE_STATUSES_DIR='/var/run/almalinux-deploy-statuses'
+# AlmaLinux branding packages which still have to be installed. Unlike the
+# stage statuses the list must survive a reboot: the original packages are
+# removed already and can't be detected again.
+BRANDING_PENDING_FILE='/var/lib/almalinux-deploy/branding_pkgs_pending'
 ALT_ADM_DIR="/var/lib/alternatives"
 BAK_DIR="/tmp/alternatives_backup"
 ALT_DIR="/etc/alternatives"
@@ -21,6 +25,8 @@ MINIMAL_SUPPORTED_VERSION='8.4'
 RPM_DOWNGRADE_GUIDE_URL='https://wiki.almalinux.org/documentation/migration-guide.html#downgrading-the-rpm-package'
 VERSION='0.1.13'
 DOWNGRADE='NO'
+# Don't edit REPO_URL to use another mirror: pass -l/--local-repo instead,
+# which also switches the installed AlmaLinux repositories to that URL.
 REPO_URL=https://repo.almalinux.org/almalinux
 LOCAL_REPO='NO'
 PRESERVE_RHSM='NO'
@@ -39,6 +45,8 @@ BRANDING_PKGS=("centos-backgrounds" "centos-logos" "centos-indexhtml" \
                 "rocky-logos-ipa" "rocky-logos-httpd" \
                 "vzlinux-backgrounds" "vzlinux-logos" "vzlinux-indexhtml" \
                 "vzlinux-logos-ipa" "vzlinux-logos-httpd")
+# AlmaLinux branding packages the migration can't go on without
+BRANDING_PKGS_REQUIRED=("almalinux-logos")
 
 REMOVE_PKGS=("centos-linux-release" "centos-gpg-keys" "centos-linux-repos" \
                 "centos-stream-release" "centos-stream-repos" \
@@ -192,9 +200,11 @@ show_usage() {
     echo '  -v , --version                          print version information and exit'
     echo '  -l=URL/path , --local-repo=URL/path     use AlmaLinux local repositories at URL/path, like http://mirror.example.com/almalinux'
     echo '                                          in case if migrated system does not have internet access'
+    echo '                                          (-l URL/path and --local-repo URL/path are accepted too)'
     echo '  --preserve-rhsm                         Preserve Red Hat Subscription Manager configuration'
     echo '                                          Can be combined only with the -e/--exclude option below'
     echo '  -e=pkg1*,pkg2 , --exclude=pkg1*,pkg2*   list of packages separated with comma to exclude on dnf distro-sync'
+    echo '                                          (-e pkg1*,pkg2 and --exclude pkg1*,pkg2 are accepted too)'
 }
 
 # Terminates the program if it is not run with root privileges
@@ -312,6 +322,28 @@ enable_repos() {
     save_status_of_stage "enable_repos"
 }
 
+# Checks a local repository stage is completed for the current REPO_URL.
+# A rerun with another -l/--local-repo URL has to do the stage again.
+#
+# $1 - name of a stage
+get_status_of_local_repo_stage() {
+    local -r stage_file="${STAGE_STATUSES_DIR}/${1}"
+    local saved_url=''
+    get_status_of_stage "${1}" || return 1
+    read -r saved_url < "${stage_file}" || :
+    [[ "${saved_url}" == "${REPO_URL}" ]]
+}
+
+# Saves the status of a local repository stage together with REPO_URL.
+#
+# $1 - name of a stage
+save_status_of_local_repo_stage() {
+    save_status_of_stage "${1}"
+    if [[ 0 == "$(id -u)" ]]; then
+        echo "${REPO_URL}" > "${STAGE_STATUSES_DIR}/${1}"
+    fi
+}
+
 # Checks AlmaLinux local repositories are reachable.
 #
 # $1 - operational system type.
@@ -333,7 +365,7 @@ check_local_repo() {
     esac
     # Check only if local repository URL is set
     if [[ "${LOCAL_REPO}" == 'YES' ]]; then
-        if get_status_of_stage "check_local_repo"; then
+        if get_status_of_local_repo_stage "check_local_repo"; then
             return 0
         fi
         # Check metadata is reachable for specific repositories
@@ -351,7 +383,7 @@ check_local_repo() {
             fi
         done
         report_step_done "Check AlmaLinux core stuff is reachable at ${REPO_URL} "
-        save_status_of_stage "check_local_repo"
+        save_status_of_local_repo_stage "check_local_repo"
     fi
 }
 
@@ -365,20 +397,28 @@ switch_to_local_repo() {
 
     # Switch only if local repository URL is set
     if [[ "${LOCAL_REPO}" == 'YES' ]]; then
-        if get_status_of_stage "switch_to_local_repo"; then
+        if get_status_of_local_repo_stage "switch_to_local_repo"; then
             return 0
+        fi
+        # Switch from mirrorlist to baseurl, and replace repo.almalinux.org there
+        local sed_args=(-e "s|^mirrorlist=|# mirrorlist=|"
+            -e "s|^# *baseurl=https://repo.almalinux.org/almalinux/|baseurl=${REPO_URL}/|")
+        # The repositories were switched to another URL by a previous run
+        local prev_url=''
+        if [[ -s "${STAGE_STATUSES_DIR}/switch_to_local_repo" ]]; then
+            read -r prev_url < "${STAGE_STATUSES_DIR}/switch_to_local_repo" || :
+        fi
+        if [[ -n "${prev_url}" ]]; then
+            sed_args+=(-e "s|^baseurl=${prev_url}/|baseurl=${REPO_URL}/|")
         fi
 
         echo "Repository configuration files are preserved into /etc/yum.repos.d/*.repo.${date_time_stamp}"
         while IFS= read -r -d '' repo_file; do
-            # Switch from mirrorlist to baseurl, and replace repo.almalinux.org there
-            sed --in-place=".${date_time_stamp}" -e "s|^mirrorlist=|# mirrorlist=|" \
-                -e "s|^# *baseurl=https://repo.almalinux.org/almalinux/|baseurl=${REPO_URL}/|" \
-                "${repo_file}"
+            sed --in-place=".${date_time_stamp}" "${sed_args[@]}" "${repo_file}"
         done <   <(find /etc/yum.repos.d -name 'almalinux*.repo' -print0)
 
         report_step_done "Switch AlmaLinux repositories to ${REPO_URL}"
-        save_status_of_stage "switch_to_local_repo"
+        save_status_of_local_repo_stage "switch_to_local_repo"
     fi
 }
 
@@ -955,9 +995,18 @@ replace_brand_packages() {
         return 0
     fi
     local alma_pkgs=()
+    local failed_pkgs=()
     local alma_pkg
     local output
     local pkg_name
+    local required_failed=0
+    # AlmaLinux packages a previous, failed run still has to install: the
+    # original branding packages are gone already and can't be detected again
+    if [[ -r "${BRANDING_PENDING_FILE}" ]]; then
+        while read -r alma_pkg; do
+            [[ -n "${alma_pkg}" ]] && alma_pkgs+=("${alma_pkg}")
+        done < "${BRANDING_PENDING_FILE}"
+    fi
     # replace GUI packages
     for i in "${!BRANDING_PKGS[@]}"; do
         pkg_name="${BRANDING_PKGS[i]}"
@@ -972,21 +1021,43 @@ replace_brand_packages() {
                     alma_pkg="$(echo "${pkg_name}" | sed 's#centos\|miraclelinux\|oracle\|redhat\|rocky\|vzlinux#almalinux#')"
                     ;;
             esac
-            alma_pkgs+=("${alma_pkg}")
+            # the package can be in the list of a previous run already
+            if [[ " ${alma_pkgs[*]-} " != *" ${alma_pkg} "* ]]; then
+                alma_pkgs+=("${alma_pkg}")
+            fi
         else
             unset "BRANDING_PKGS[i]"
         fi
     done
     if [[ "${#BRANDING_PKGS[@]}" -ne 0 ]]; then
+        mkdir -p "${BRANDING_PENDING_FILE%/*}"
+        printf '%s\n' "${alma_pkgs[@]}" > "${BRANDING_PENDING_FILE}"
         rpm -e --nodeps --allmatches "${BRANDING_PKGS[@]}"
         report_step_done "Remove ${BRANDING_PKGS[*]} packages"
     fi
-    if [[ "${#alma_pkgs[@]}" -ne 0 ]]; then
-        if ! output=$(dnf install -y "${alma_pkgs[@]}" 2>&1); then
-            report_step_error "Install ${alma_pkgs[*]} packages" "${output}"
+    # Install the packages one by one: a package which is not available
+    # (e.g. epel-release without the extras repository) must not block the others
+    for alma_pkg in ${alma_pkgs[@]+"${alma_pkgs[@]}"}; do
+        if output=$(dnf install -y "${alma_pkg}" 2>&1); then
+            report_step_done "Install ${alma_pkg} package"
+            continue
         fi
-        report_step_done "Install ${alma_pkgs[*]} packages"
+        report_step_error "Install ${alma_pkg} package" "${output}"
+        failed_pkgs+=("${alma_pkg}")
+        if [[ " ${BRANDING_PKGS_REQUIRED[*]} " == *" ${alma_pkg} "* ]]; then
+            required_failed=1
+        fi
+    done
+    if [[ "${required_failed}" -ne 0 ]]; then
+        # keep everything what has failed for the next run
+        printf '%s\n' "${failed_pkgs[@]}" > "${BRANDING_PENDING_FILE}"
+        echo "Make AlmaLinux repositories reachable (see the -l/--local-repo option) and run the script again." >&2
+        exit 1
     fi
+    if [[ "${#failed_pkgs[@]}" -ne 0 ]]; then
+        echo "The migration goes on without ${failed_pkgs[*]}: install the package(s) manually afterwards." >&2
+    fi
+    rm -f "${BRANDING_PENDING_FILE}"
     save_status_of_stage "replace_brand_packages"
 }
 
@@ -1018,6 +1089,9 @@ migrate_from_centos() {
         install_almalinux_gpg_keys_package "${gpg_keys_path}"
         ;;
     esac
+    # AlmaLinux repo files are in place now. Point them to the local
+    # repository before the first dnf call that needs AlmaLinux packages.
+    [[ "${PRESERVE_RHSM}" == "NO" ]] && switch_to_local_repo "${os_version}" "${arch}"
     replace_brand_packages
     save_status_of_stage "migrate_from_centos"
 }
@@ -1707,6 +1781,8 @@ main() {
     esac
 
     backup_alternatives
+    # Normally done in migrate_from_centos already; kept for a rerun with
+    # -l/--local-repo after that stage was completed without it.
     [[ "${PRESERVE_RHSM}" == "NO" ]] && switch_to_local_repo "${os_version}" "${arch}"
     reset_wrong_module_streams
     [[ "${PRESERVE_RHSM}" == "NO" ]] && enable_repos "${os_version}"
@@ -1729,7 +1805,9 @@ main() {
 }
 
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
-    for opt in "$@"; do
+    while [[ $# -gt 0 ]]; do
+        opt="${1}"
+        shift
         case ${opt} in
         -h | --help)
             show_usage
@@ -1751,15 +1829,32 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
         --preserve-rhsm)
             PRESERVE_RHSM='YES'
             ;;
-        -e=* | --exclude=*)
-            EXCLUDE_PKGS="${opt#*=}"
-            shift
+        -e=* | --exclude=* | -e | --exclude)
+            if [[ "${opt}" == *=* ]]; then
+                EXCLUDE_PKGS="${opt#*=}"
+            elif [[ $# -gt 0 && "${1}" != -* ]]; then
+                EXCLUDE_PKGS="${1}"
+                shift
+            else
+                echo "Error: option ${opt} requires a list of packages (not starting with '-')" >&2
+                exit 2
+            fi
             ;;
-        -l=* | --local-repo=*)
-            LOCAL_REPO='YES'
-            REPO_URL="${opt#*=}"
+        -l=* | --local-repo=* | -l | --local-repo)
+            if [[ "${opt}" == *=* ]]; then
+                REPO_URL="${opt#*=}"
+            elif [[ $# -gt 0 && "${1}" != -* ]]; then
+                REPO_URL="${1}"
+                shift
+            else
+                REPO_URL=''
+            fi
             REPO_URL="${REPO_URL%/}" # remove trailing slash
-            shift
+            if [[ -z "${REPO_URL}" ]]; then
+                echo "Error: option ${opt%%=*} requires URL/path (not starting with '-')" >&2
+                exit 2
+            fi
+            LOCAL_REPO='YES'
             ;;
         *)
             echo "Error: unknown option ${opt}" >&2
