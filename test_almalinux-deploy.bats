@@ -256,7 +256,7 @@ mock_package_readable() {
     [[ ${status} -eq 1 ]]
     [[ ${output} =~ 'Check rpm reads almalinux-release package'[[:space:]]+'ERROR' ]]
     [[ ${output} =~ "rpm-4.19.1.1-30.el10.x86_64 can't read mock-release.rpm" ]]
-    [[ ${output} =~ 'migration-guide.html#downgrading-the-rpm-package' ]]
+    [[ ${output} =~ 'Update the rpm package (dnf update rpm)' ]]
 }
 
 @test 'assert_package_readable fails if rpm fails on the package' {

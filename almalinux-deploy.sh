@@ -22,7 +22,6 @@ ALT_DIR="/etc/alternatives"
 
 # AlmaLinux OS 8.5
 MINIMAL_SUPPORTED_VERSION='8.4'
-RPM_DOWNGRADE_GUIDE_URL='https://wiki.almalinux.org/documentation/migration-guide.html#downgrading-the-rpm-package'
 VERSION='0.1.13'
 DOWNGRADE='NO'
 # Don't edit REPO_URL to use another mirror: pass -l/--local-repo instead,
@@ -755,6 +754,7 @@ is_package_readable() {
 # rpm-4.19.1.1-30.el10 (CentOS Stream 10) fails with "error reading from file"
 # on a package which has the file signature length set and files without
 # a signature, like almalinux-release: neither rpm nor dnf can install it.
+# rpm-4.19.1.1-31.el10 reads such packages again.
 # The check is done before anything is changed on the system.
 #
 # $1 - almalinux-release RPM package path.
@@ -767,7 +767,7 @@ assert_package_readable() {
     fi
     report_step_error "${step}" \
         "$(rpm -q rpm) can't read $(basename "${pkg_path}"), AlmaLinux packages can't be installed"
-    echo "Nothing was changed on the system. Downgrade the rpm package as described at ${RPM_DOWNGRADE_GUIDE_URL} and run the script again." >&2
+    echo "Nothing was changed on the system. Update the rpm package (dnf update rpm) and run the script again." >&2
     exit 1
 }
 
